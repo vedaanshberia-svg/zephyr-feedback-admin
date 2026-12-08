@@ -3,21 +3,42 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 type Department = { id: string; name: string; count: number; averages: Record<string, number | null> };
 type Stats = { total: number; departments: Department[] };
 type FeedbackRow = {
-  id: string; department: string; firstName: string; lastName: string; email: string;
-  ratings: Record<string, number>; comments: string; submittedAt: string;
+  id: string;
+  department: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  ratings: Record<string, number>;
+  comments: string;
+  submittedAt: string;
 };
+type ResponsePage = { responses: FeedbackRow[]; total: number; offset: number; limit: number; hasMore: boolean };
+
+const PAGE_SIZE = 50;
+const DEPARTMENT_TABS = [
+  { id: "all", label: "All Departments", short: "All" },
+  { id: "artwork", label: "Artwork / Art Walk", short: "Artwork" },
+  { id: "thrift", label: "Thrift", short: "Thrift" },
+  { id: "live-music", label: "Live Music", short: "Live Music" },
+  { id: "simulation", label: "Simulation & VR", short: "Simulation" },
+  { id: "food-court", label: "Food Court / Food Stalls", short: "Food Stalls" },
+  { id: "mime-puppet-show", label: "Mime & Puppet Show", short: "Mime & Puppet" },
+  { id: "stage-show", label: "Stage Show", short: "Stage Show" }
+] as const;
+
 const QUESTIONS = [
-  ["overallExperience", "Overall"],
-  ["quality", "Quality"],
-  ["creativity", "Creativity"],
-  ["engagement", "Engagement"],
-  ["organisation", "Organisation"]
+  { id: "overallExperience", label: "Overall Experience", full: "Overall experience" },
+  { id: "quality", label: "Quality", full: "Quality of the experience" },
+  { id: "creativity", label: "Creativity", full: "Creativity and presentation" },
+  { id: "engagement", label: "Engagement", full: "Engagement and enjoyment" },
+  { id: "organisation", label: "Organisation", full: "Organisation and visitor experience" }
 ] as const;
 const EMOJIS: Record<number, string> = { 2: "😞", 4: "😐", 6: "🙂", 8: "😄", 10: "🤩" };
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...options,
+    cache: "no-store",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...(options?.headers || {}) }
   });
@@ -31,7 +52,14 @@ function submittedAt(value: string) {
   });
 }
 function score(value: number | undefined) {
-  return value ? EMOJIS[value] + " " + value + "/10" : "—";
+  return value ? (EMOJIS[value] || "•") + " " + value + "/10" : "—";
+}
+function averageFor(departments: Department[], key: string): number | null {
+  const matching = departments.filter((item) => item.count > 0 && typeof item.averages[key] === "number");
+  const count = matching.reduce((sum, item) => sum + item.count, 0);
+  if (!count) return null;
+  const weighted = matching.reduce((sum, item) => sum + (item.averages[key] || 0) * item.count, 0);
+  return weighted / count;
 }
 
 export default function AdminApp() {
@@ -44,21 +72,35 @@ export default function AdminApp() {
   const [rows, setRows] = useState<FeedbackRow[]>([]);
   const [department, setDepartment] = useState("all");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [filteredTotal, setFilteredTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingRows, setLoadingRows] = useState(false);
   const [loadError, setLoadError] = useState("");
 
-  const load = useCallback(async (departmentFilter: string) => {
+  const load = useCallback(async (departmentFilter: string, pageIndex: number, searchTerm: string) => {
+    setLoadingRows(true);
     setLoadError("");
     try {
-      const [nextStats, nextRows] = await Promise.all([
+      const [nextStats, nextPage] = await Promise.all([
         api<Stats>("/api/admin/stats"),
-        api<{ responses: FeedbackRow[] }>("/api/admin/responses?department=" + encodeURIComponent(departmentFilter) + "&limit=2000")
+        api<ResponsePage>(
+          "/api/admin/responses?department=" + encodeURIComponent(departmentFilter) +
+          "&limit=" + PAGE_SIZE +
+          "&offset=" + (pageIndex * PAGE_SIZE) +
+          "&q=" + encodeURIComponent(searchTerm.trim())
+        )
       ]);
       setStats(nextStats);
-      setRows(nextRows.responses);
+      setRows(nextPage.responses);
+      setFilteredTotal(nextPage.total);
+      setHasMore(nextPage.hasMore);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not load feedback.";
       setLoadError(message);
       if (message.toLowerCase().includes("sign in")) setAuthenticated(false);
+    } finally {
+      setLoadingRows(false);
     }
   }, []);
 
@@ -70,8 +112,8 @@ export default function AdminApp() {
   }, []);
 
   useEffect(() => {
-    if (authenticated) void load(department);
-  }, [authenticated, department, load]);
+    if (authenticated) void load(department, page, search);
+  }, [authenticated, department, page, search, load]);
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -93,16 +135,34 @@ export default function AdminApp() {
     setAuthenticated(false);
     setRows([]);
     setStats({ total: 0, departments: [] });
+    setFilteredTotal(0);
   }
 
-  const visibleRows = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return rows;
-    return rows.filter((row) =>
-      [row.firstName, row.lastName, row.email, row.department, row.comments, row.id]
-        .join(" ").toLowerCase().includes(term)
-    );
-  }, [rows, search]);
+  function selectDepartment(nextDepartment: string) {
+    setDepartment(nextDepartment);
+    setPage(0);
+    setSearch("");
+  }
+
+  const selectedDepartment = DEPARTMENT_TABS.find((item) => item.id === department);
+  const activeDepartments = useMemo(
+    () => department === "all" ? stats.departments : stats.departments.filter((item) => item.id === department),
+    [department, stats.departments]
+  );
+  const activeCount = department === "all"
+    ? stats.total
+    : (stats.departments.find((item) => item.id === department)?.count || 0);
+  const overallAverage = useMemo(() => {
+    const averages = QUESTIONS.map((question) => averageFor(activeDepartments, question.id))
+      .filter((value): value is number => value !== null);
+    if (!averages.length) return null;
+    return averages.reduce((sum, value) => sum + value, 0) / averages.length;
+  }, [activeDepartments]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
+  const firstVisible = filteredTotal === 0 ? 0 : page * PAGE_SIZE + 1;
+  const lastVisible = Math.min((page + 1) * PAGE_SIZE, filteredTotal);
+  const exportUrl = "/api/admin/export?department=" + encodeURIComponent(department);
 
   if (checking) return <main className="loading-screen"><div className="loader" /><p>Opening the Zephyr control room…</p></main>;
 
@@ -127,59 +187,160 @@ export default function AdminApp() {
     );
   }
 
-  const maxCount = Math.max(1, ...stats.departments.map((item) => item.count));
-
   return (
     <main className="dashboard-shell">
       <header className="dashboard-header">
         <a className="admin-brand" href="#"><span className="brand-mark">Z</span><span><strong>ZEPHYR</strong><small>FEEDBACK ADMIN</small></span></a>
         <div className="header-actions"><span className="secure-label"><i /> PRIVATE DASHBOARD</span><button className="logout-button" onClick={logout}>Sign out</button></div>
       </header>
+
       <section className="dashboard-hero">
-        <div><p className="eyebrow">ZEPHYR 2026–2027 · CENTRAL OVERVIEW</p><h1>Every voice,<br /><span>in one place.</span></h1><p>Review submissions and rating trends across all seven departments.</p></div>
-        <div className="hero-total"><span>TOTAL SUBMISSIONS</span><strong>{stats.total.toLocaleString("en-IN")}</strong><small>Across all departments</small></div>
+        <div>
+          <p className="eyebrow">ZEPHYR 2026–2027 · CENTRAL OVERVIEW</p>
+          <h1>Every voice,<br /><span>in one place.</span></h1>
+          <p>Every department. Every response. Every rating and comment.</p>
+        </div>
+        <div className="hero-total">
+          <span>TOTAL SUBMISSIONS</span>
+          <strong>{stats.total.toLocaleString("en-IN")}</strong>
+          <small>Across all seven departments</small>
+        </div>
       </section>
+
       {loadError && <div className="load-error" role="alert">{loadError}</div>}
-      <section className="section-block">
-        <div className="section-heading"><div><p className="eyebrow">DEPARTMENT PULSE</p><h2>Feedback by department</h2></div><button className="refresh-button" onClick={() => void load(department)}>↻ Refresh</button></div>
-        <div className="department-grid">
-          {stats.departments.map((item) => (
-            <button className={"department-card" + (department === item.id ? " active" : "")} key={item.id} onClick={() => setDepartment(department === item.id ? "all" : item.id)}>
-              <span className="department-card-top"><strong>{item.name}</strong><small>{item.count} responses</small></span>
-              <span className="bar-track"><span style={{ width: ((item.count / maxCount) * 100) + "%" }} /></span>
-              <span className="department-average">{item.averages.overallExperience == null ? "No ratings yet" : "Overall average " + item.averages.overallExperience.toFixed(1) + "/10"}</span>
-            </button>
-          ))}
+
+      <section className="department-section">
+        <div className="section-heading">
+          <div><p className="eyebrow">DEPARTMENT NAVIGATION</p><h2>Choose a feedback tab</h2></div>
+          <button className="refresh-button" onClick={() => void load(department, page, search)} disabled={loadingRows}>↻ Refresh</button>
         </div>
+        <nav className="department-tabs" aria-label="Feedback department tabs">
+          {DEPARTMENT_TABS.map((item) => {
+            const count = item.id === "all"
+              ? stats.total
+              : (stats.departments.find((entry) => entry.id === item.id)?.count || 0);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={department === item.id}
+                className={"department-tab" + (department === item.id ? " active" : "")}
+                onClick={() => selectDepartment(item.id)}
+              >
+                <span>{item.label}</span>
+                <b>{count.toLocaleString("en-IN")}</b>
+              </button>
+            );
+          })}
+        </nav>
       </section>
+
       <section className="section-block response-section">
-        <div className="section-heading"><div><p className="eyebrow">RESPONSE REGISTER</p><h2>Submitted feedback</h2><p className="section-subtitle">Personal details and comments are visible only after administrator sign-in.</p></div><a className="export-button" href="/api/admin/export">↓ Export CSV</a></div>
-        <div className="toolbar">
-          <label className="filter-control"><span>Department</span><select value={department} onChange={(event) => setDepartment(event.target.value)}><option value="all">All departments</option>{stats.departments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-          <label className="search-control"><span>Search records</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name, email, comment, ID…" /></label>
-          <span className="result-count">{visibleRows.length} shown</span>
+        <div className="section-heading response-heading">
+          <div>
+            <p className="eyebrow">COMPLETE RESPONSE REGISTER</p>
+            <h2>{selectedDepartment?.label || "All Departments"}</h2>
+            <p className="section-subtitle">
+              {activeCount.toLocaleString("en-IN")} total submissions in this tab · all five ratings and every submitted detail are available below.
+            </p>
+          </div>
+          <a className="export-button" href={exportUrl}>↓ Export {department === "all" ? "All" : "This Tab"} to CSV</a>
         </div>
-        <div className="table-wrap">
+
+        <div className="summary-grid">
+          <article className="summary-card total-card">
+            <span>SUBMISSIONS</span>
+            <strong>{activeCount.toLocaleString("en-IN")}</strong>
+            <small>{department === "all" ? "All departments combined" : selectedDepartment?.label}</small>
+          </article>
+          <article className="summary-card">
+            <span>OVERALL AVERAGE</span>
+            <strong>{overallAverage === null ? "—" : overallAverage.toFixed(1) + "/10"}</strong>
+            <small>Across all five rating questions</small>
+          </article>
+          {QUESTIONS.map((question) => {
+            const value = averageFor(activeDepartments, question.id);
+            return (
+              <article className="summary-card rating-summary" key={question.id} title={question.full}>
+                <span>{question.label.toUpperCase()}</span>
+                <strong>{value === null ? "—" : value.toFixed(1) + "/10"}</strong>
+                <small>{question.full}</small>
+              </article>
+            );
+          })}
+        </div>
+
+        <div className="toolbar">
+          <label className="search-control">
+            <span>Search this tab</span>
+            <input
+              value={search}
+              onChange={(event) => { setSearch(event.target.value); setPage(0); }}
+              placeholder="Search name, email, comments, ID…"
+            />
+          </label>
+          <span className="result-count">
+            {filteredTotal.toLocaleString("en-IN")} matching {filteredTotal === 1 ? "submission" : "submissions"}
+          </span>
+        </div>
+
+        <div className="table-wrap" aria-busy={loadingRows}>
           <table>
-            <thead><tr><th>Submitted (IST)</th><th>Name</th><th>Email</th><th>Department</th>{QUESTIONS.map((item) => <th key={item[0]}>{item[1]}</th>)}<th>Comments</th><th>Submission ID</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Submitted (IST)</th>
+                <th>First Name</th>
+                <th>Last Name</th>
+                <th>Email Address</th>
+                {department === "all" && <th>Department</th>}
+                {QUESTIONS.map((question) => <th key={question.id} title={question.full}>{question.label}</th>)}
+                <th>Additional Comments</th>
+                <th>Full Submission ID</th>
+              </tr>
+            </thead>
             <tbody>
-              {visibleRows.map((row) => (
+              {rows.map((row) => (
                 <tr key={row.id}>
                   <td className="date-cell">{submittedAt(row.submittedAt)}</td>
-                  <td><strong>{row.firstName} {row.lastName}</strong></td>
-                  <td>{row.email}</td>
-                  <td><span className="department-pill">{stats.departments.find((item) => item.id === row.department)?.name || row.department}</span></td>
-                  {QUESTIONS.map((item) => <td className="score-cell" key={item[0]}>{score(row.ratings[item[0]])}</td>)}
+                  <td className="person-cell">{row.firstName}</td>
+                  <td className="person-cell">{row.lastName}</td>
+                  <td className="email-cell">{row.email}</td>
+                  {department === "all" && (
+                    <td><span className="department-pill">{stats.departments.find((item) => item.id === row.department)?.name || row.department}</span></td>
+                  )}
+                  {QUESTIONS.map((question) => (
+                    <td className="score-cell" key={question.id} title={question.full}>{score(row.ratings[question.id])}</td>
+                  ))}
                   <td className="comment-cell">{row.comments || "—"}</td>
-                  <td className="id-cell" title={row.id}>{row.id.slice(0, 8)}</td>
+                  <td className="id-cell"><code title={row.id}>{row.id}</code></td>
                 </tr>
               ))}
-              {visibleRows.length === 0 && <tr><td colSpan={11} className="empty-cell">No feedback submissions match this view.</td></tr>}
+              {!loadingRows && rows.length === 0 && (
+                <tr><td colSpan={department === "all" ? 13 : 12} className="empty-cell">
+                  {search.trim() ? "No submissions match this search in this tab." : "No feedback has been submitted for this department yet."}
+                </td></tr>
+              )}
+              {loadingRows && (
+                <tr><td colSpan={department === "all" ? 13 : 12} className="empty-cell">Loading complete response details…</td></tr>
+              )}
             </tbody>
           </table>
         </div>
-        <p className="table-note">Showing up to 2,000 most recent submissions. All seven departments write to the same central database.</p>
+
+        <div className="pagination-bar">
+          <span className="page-description">
+            {filteredTotal === 0 ? "No records to display" : "Showing " + firstVisible.toLocaleString("en-IN") + "–" + lastVisible.toLocaleString("en-IN") + " of " + filteredTotal.toLocaleString("en-IN")}
+          </span>
+          <div className="pagination-controls">
+            <button type="button" className="page-button" onClick={() => setPage((value) => Math.max(0, value - 1))} disabled={page === 0 || loadingRows}>← Previous</button>
+            <span className="page-number">Page {page + 1} of {pageCount.toLocaleString("en-IN")}</span>
+            <button type="button" className="page-button" onClick={() => setPage((value) => value + 1)} disabled={!hasMore || loadingRows}>Next →</button>
+          </div>
+        </div>
+        <p className="table-note">All submissions are retained in the central database. Use the tabs to isolate a department, search within it, move through every page, or export the full tab to CSV.</p>
       </section>
+
       <footer className="dashboard-footer">Sanskriti The Gurukul <span>✦</span> Zephyr 2026–2027 Feedback Administration</footer>
     </main>
   );

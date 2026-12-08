@@ -150,12 +150,35 @@ try {
   assert.equal(responsesResponse.status, 200, "signed-in admin should read feedback records");
   const rows = await responsesResponse.json();
   assert.equal(rows.responses.length, 3, "response list should include all accepted submissions");
+  assert.equal(rows.total, 3, "response endpoint should report the complete matching total");
+
+  const firstPageResponse = await request(baseUrl + "/api/admin/responses?department=all&limit=1&offset=0", "GET", undefined, cookie);
+  const firstPage = await firstPageResponse.json();
+  assert.equal(firstPage.responses.length, 1, "the response endpoint should support page-sized results");
+  assert.equal(firstPage.offset, 0, "the first page should report its offset");
+  assert.equal(firstPage.hasMore, true, "the first page should report that more records exist");
+
+  const secondPageResponse = await request(baseUrl + "/api/admin/responses?department=all&limit=1&offset=1", "GET", undefined, cookie);
+  const secondPage = await secondPageResponse.json();
+  assert.equal(secondPage.responses.length, 1, "the next page should return the next record");
+  assert.notEqual(secondPage.responses[0].id, firstPage.responses[0].id, "pages should not repeat the same record");
+
+  const filteredResponse = await request(baseUrl + "/api/admin/responses?department=thrift&q=aarav", "GET", undefined, cookie);
+  const filtered = await filteredResponse.json();
+  assert.equal(filtered.total, 1, "department tabs should filter the complete dataset");
+  assert.equal(filtered.responses[0].department, "thrift", "filtered results should belong to the selected department");
 
   const csvResponse = await request(baseUrl + "/api/admin/export", "GET", undefined, cookie);
   assert.equal(csvResponse.status, 200, "signed-in admin should export CSV");
   const csv = await csvResponse.text();
   assert.ok(csv.includes("Submission ID"), "CSV should include the submission ID column");
   assert.ok(csv.includes("aarav.shah@example.com"), "CSV should include the normalised saved attendee email");
+
+  const thriftCsvResponse = await request(baseUrl + "/api/admin/export?department=thrift", "GET", undefined, cookie);
+  assert.equal(thriftCsvResponse.status, 200, "the selected department should be exportable on its own");
+  const thriftCsv = await thriftCsvResponse.text();
+  assert.ok(thriftCsv.includes("aarav.shah@example.com"), "department CSV should include its own records");
+  assert.ok(!thriftCsv.includes("Beautiful artwork."), "department CSV should exclude other departments");
 
   const logout = await request(baseUrl + "/api/admin/logout", "POST", {}, cookie);
   assert.equal(logout.status, 200, "logout should succeed");
@@ -170,7 +193,11 @@ try {
   console.log("PASS: concurrent duplicate submissions allow exactly one winner");
   console.log("PASS: incomplete rating set rejected");
   console.log("PASS: admin routes require authentication");
-  console.log("PASS: admin login, statistics, response list, CSV export, and logout");
+  console.log("PASS: admin login, statistics, and department summaries");
+  console.log("PASS: server-side response paging, stable order, and totals");
+  console.log("PASS: department tab filtering and search");
+  console.log("PASS: all-department and department-specific CSV exports");
+  console.log("PASS: logout revokes administrator sessions");
 } finally {
   child.kill("SIGTERM");
   await new Promise((resolve) => {

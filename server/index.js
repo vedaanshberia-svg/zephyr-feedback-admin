@@ -249,17 +249,50 @@ app.get("/api/admin/stats", requireAdmin, (_request, response) => {
 
 app.get("/api/admin/responses", requireAdmin, (request, response) => {
   const department = typeof request.query.department === "string" ? request.query.department : "all";
-  if (department !== "all" && !departmentIds.has(department)) return response.status(400).json({ error: "Unknown department filter." });
-  const requested = Number(request.query.limit || 1000);
-  const limit = Number.isFinite(requested) ? Math.min(2000, Math.max(1, Math.floor(requested))) : 1000;
-  const results = department === "all"
-    ? db.prepare("SELECT * FROM feedback_responses ORDER BY submitted_at DESC LIMIT ?").all(limit)
-    : db.prepare("SELECT * FROM feedback_responses WHERE department = ? ORDER BY submitted_at DESC LIMIT ?").all(department, limit);
-  return response.json({ responses: results.map(toApiRow) });
+  if (department !== "all" && !departmentIds.has(department)) {
+    return response.status(400).json({ error: "Unknown department filter." });
+  }
+
+  const requestedLimit = Number(request.query.limit || 50);
+  const limit = Number.isFinite(requestedLimit) ? Math.min(200, Math.max(1, Math.floor(requestedLimit))) : 50;
+  const requestedOffset = Number(request.query.offset || 0);
+  const offset = Number.isFinite(requestedOffset) ? Math.min(100000000, Math.max(0, Math.floor(requestedOffset))) : 0;
+  const search = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 160) : "";
+
+  const clauses = [];
+  const params = [];
+  if (department !== "all") {
+    clauses.push("department = ?");
+    params.push(department);
+  }
+  if (search) {
+    clauses.push("(instr(lower(first_name), lower(?)) > 0 OR instr(lower(last_name), lower(?)) > 0 OR instr(lower(email), lower(?)) > 0 OR instr(lower(comments), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)");
+    params.push(search, search, search, search, search);
+  }
+  const whereSql = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+  const totalRow = db.prepare("SELECT COUNT(*) AS total FROM feedback_responses" + whereSql).get(...params);
+  const total = Number(totalRow?.total || 0);
+  const results = db.prepare(
+    "SELECT * FROM feedback_responses" + whereSql + " ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?"
+  ).all(...params, limit, offset);
+
+  return response.json({
+    responses: results.map(toApiRow),
+    total,
+    offset,
+    limit,
+    hasMore: offset + results.length < total
+  });
 });
 
-app.get("/api/admin/export", requireAdmin, (_request, response) => {
-  const data = db.prepare("SELECT * FROM feedback_responses ORDER BY submitted_at DESC").all();
+app.get("/api/admin/export", requireAdmin, (request, response) => {
+  const department = typeof request.query.department === "string" ? request.query.department : "all";
+  if (department !== "all" && !departmentIds.has(department)) {
+    return response.status(400).json({ error: "Unknown department export." });
+  }
+  const data = department === "all"
+    ? db.prepare("SELECT * FROM feedback_responses ORDER BY submitted_at DESC, id DESC").all()
+    : db.prepare("SELECT * FROM feedback_responses WHERE department = ? ORDER BY submitted_at DESC, id DESC").all(department);
   const headers = ["Submission ID", "Department", "First Name", "Last Name", "Email", "Submitted At (UTC)", ...questionKeys, "Additional Comments"];
   const lines = [headers.map(csvCell).join(",")];
   for (const row of data) {
@@ -271,7 +304,7 @@ app.get("/api/admin/export", requireAdmin, (_request, response) => {
     ].map(csvCell).join(","));
   }
   response.setHeader("Content-Type", "text/csv; charset=utf-8");
-  response.setHeader("Content-Disposition", "attachment; filename=zephyr-feedback-export.csv");
+  response.setHeader("Content-Disposition", "attachment; filename=zephyr-feedback-" + department + "-export.csv");
   return response.send("\uFEFF" + lines.join("\r\n"));
 });
 
