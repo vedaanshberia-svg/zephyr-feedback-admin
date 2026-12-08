@@ -317,7 +317,7 @@ export default function AdminApp() {
                 </tr>
               ))}
               {!loadingRows && rows.length === 0 && (
-                <tr><td colSpan={department === "all" ? 13 : 12} className="empty-cell">
+                <tr><td colSpan={department === "all" ? 12 : 11} className="empty-cell">
                   {search.trim() ? "No submissions match this search in this tab." : "No feedback has been submitted for this department yet."}
                 </td></tr>
               )}
