@@ -143,13 +143,13 @@ try {
   const statsResponse = await request(baseUrl + "/api/admin/stats", "GET", undefined, cookie);
   assert.equal(statsResponse.status, 200, "signed-in admin should read dashboard statistics");
   const stats = await statsResponse.json();
-  assert.equal(stats.total, 2, "statistics should count the two accepted submissions");
+  assert.equal(stats.total, 3, "statistics should count all three accepted submissions");
   assert.equal(stats.departments.length, 7, "dashboard should list all seven departments");
 
   const responsesResponse = await request(baseUrl + "/api/admin/responses?department=all", "GET", undefined, cookie);
   assert.equal(responsesResponse.status, 200, "signed-in admin should read feedback records");
   const rows = await responsesResponse.json();
-  assert.equal(rows.responses.length, 2, "response list should include both accepted submissions");
+  assert.equal(rows.responses.length, 3, "response list should include all accepted submissions");
 
   const csvResponse = await request(baseUrl + "/api/admin/export", "GET", undefined, cookie);
   assert.equal(csvResponse.status, 200, "signed-in admin should export CSV");
