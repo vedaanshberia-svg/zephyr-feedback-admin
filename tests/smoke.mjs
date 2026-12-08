@@ -105,6 +105,20 @@ try {
   });
   assert.equal(otherDepartment.status, 201, "the same person may submit to a different department");
 
+  const concurrentPayload = {
+    department: "live-music",
+    firstName: "Mira",
+    lastName: "Kapoor",
+    email: "mira.kapoor@example.com",
+    ratings
+  };
+  const concurrentResults = await Promise.all([
+    request(baseUrl + "/api/feedback", "POST", concurrentPayload),
+    request(baseUrl + "/api/feedback", "POST", concurrentPayload)
+  ]);
+  const concurrentStatuses = concurrentResults.map((result) => result.status).sort();
+  assert.deepEqual(concurrentStatuses, [201, 409], "only one concurrent duplicate submission may be accepted");
+
   const incomplete = await request(baseUrl + "/api/feedback", "POST", {
     department: "stage-show",
     firstName: "Test",
@@ -141,7 +155,7 @@ try {
   assert.equal(csvResponse.status, 200, "signed-in admin should export CSV");
   const csv = await csvResponse.text();
   assert.ok(csv.includes("Submission ID"), "CSV should include the submission ID column");
-  assert.ok(csv.includes("Aarav.Shah@example.com"), "CSV should include saved attendee data");
+  assert.ok(csv.includes("aarav.shah@example.com"), "CSV should include the normalised saved attendee email");
 
   const logout = await request(baseUrl + "/api/admin/logout", "POST", {}, cookie);
   assert.equal(logout.status, 200, "logout should succeed");
@@ -153,6 +167,7 @@ try {
   console.log("PASS: duplicate email blocked within a department");
   console.log("PASS: duplicate normalised first/last name blocked within a department");
   console.log("PASS: same person can submit once to another department");
+  console.log("PASS: concurrent duplicate submissions allow exactly one winner");
   console.log("PASS: incomplete rating set rejected");
   console.log("PASS: admin routes require authentication");
   console.log("PASS: admin login, statistics, response list, CSV export, and logout");
