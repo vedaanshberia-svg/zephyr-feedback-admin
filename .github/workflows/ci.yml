@@ -1,0 +1,32 @@
+name: Verify feedback API and dashboard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install
+      - name: TypeScript check
+        run: npm run typecheck
+      - name: Check API syntax
+        run: node --check server/index.js
+      - name: Build administrator dashboard
+        run: npm run build
+      - name: Test API and duplicate rules
+        run: npm test
