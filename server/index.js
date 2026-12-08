@@ -47,6 +47,13 @@ db.exec(`
     ON feedback_responses(department, normalized_name);
   CREATE INDEX IF NOT EXISTS feedback_submitted_at_idx
     ON feedback_responses(submitted_at DESC);
+  CREATE TABLE IF NOT EXISTS admin_sessions (
+    id TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS admin_sessions_expiry_idx
+    ON admin_sessions(expires_at);
 `);
 
 const app = express();
@@ -102,8 +109,12 @@ function constantTimeEqual(left, right) {
 function createSessionToken() {
   const secret = process.env.ADMIN_SESSION_SECRET;
   if (!secret) throw new Error("Administrator session secret is not configured.");
-  const payload = String(Date.now() + sessionDuration) + "." + crypto.randomBytes(18).toString("hex");
+  const expiresAt = Date.now() + sessionDuration;
+  const sessionId = crypto.randomUUID();
+  const payload = String(expiresAt) + "." + sessionId;
   const signature = crypto.createHmac("sha256", secret).update(payload).digest("hex");
+  db.prepare("DELETE FROM admin_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL").run(Date.now());
+  db.prepare("INSERT INTO admin_sessions (id, expires_at) VALUES (?, ?)").run(sessionId, expiresAt);
   return payload + "." + signature;
 }
 function readCookie(request, name) {
@@ -121,7 +132,11 @@ function isAuthenticated(request) {
   const parts = token.split(".");
   if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || Number(parts[0]) <= Date.now()) return false;
   const expected = crypto.createHmac("sha256", secret).update(parts[0] + "." + parts[1]).digest("hex");
-  return constantTimeEqual(parts[2], expected);
+  if (!constantTimeEqual(parts[2], expected)) return false;
+  const session = db.prepare(
+    "SELECT 1 FROM admin_sessions WHERE id = ? AND expires_at > ? AND revoked_at IS NULL"
+  ).get(parts[1], Date.now());
+  return Boolean(session);
 }
 function requireAdmin(request, response, next) {
   if (!isAuthenticated(request)) return response.status(401).json({ error: "Please sign in to view the administrator dashboard." });
@@ -197,7 +212,13 @@ app.post("/api/admin/login", loginLimiter, (request, response) => {
   return response.json({ ok: true });
 });
 app.get("/api/admin/session", (request, response) => response.json({ authenticated: isAuthenticated(request) }));
-app.post("/api/admin/logout", (_request, response) => {
+app.post("/api/admin/logout", (request, response) => {
+  if (isAuthenticated(request)) {
+    const token = readCookie(request, cookieName);
+    const parts = token.split(".");
+    db.prepare("UPDATE admin_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(Date.now(), parts[1]);
+  }
   response.clearCookie(cookieName, {
     httpOnly: true, secure: process.env.NODE_ENV === "production",
     sameSite: "strict", path: "/"
