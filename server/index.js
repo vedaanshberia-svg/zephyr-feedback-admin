@@ -28,7 +28,7 @@ fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 const db = new Database(databasePath);
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
-db.exec(\`
+db.exec(`
   CREATE TABLE IF NOT EXISTS feedback_responses (
     id TEXT PRIMARY KEY,
     department TEXT NOT NULL,
@@ -47,7 +47,7 @@ db.exec(\`
     ON feedback_responses(department, normalized_name);
   CREATE INDEX IF NOT EXISTS feedback_submitted_at_idx
     ON feedback_responses(submitted_at DESC);
-\`);
+`);
 
 const app = express();
 app.set("trust proxy", 1);
@@ -89,7 +89,7 @@ const insertSubmission = db.prepare(
   "VALUES (@id, @department, @first_name, @last_name, @email, @normalized_email, @normalized_name, @ratings_json, @comments, @submitted_at)"
 );
 
-function cleanName(value) { return value.normalize("NFKC").trim().replace(/\\s+/g, " "); }
+function cleanName(value) { return value.normalize("NFKC").trim().replace(/\s+/g, " "); }
 function normalName(firstName, lastName) {
   return (cleanName(firstName) + " " + cleanName(lastName)).normalize("NFKC").toLocaleLowerCase("en");
 }
@@ -119,7 +119,7 @@ function isAuthenticated(request) {
   const token = readCookie(request, cookieName);
   if (!secret || !token) return false;
   const parts = token.split(".");
-  if (parts.length !== 3 || !/^\\d+$/.test(parts[0]) || Number(parts[0]) <= Date.now()) return false;
+  if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || Number(parts[0]) <= Date.now()) return false;
   const expected = crypto.createHmac("sha256", secret).update(parts[0] + "." + parts[1]).digest("hex");
   return constantTimeEqual(parts[2], expected);
 }
@@ -136,7 +136,7 @@ function toApiRow(row) {
 }
 function csvCell(value) {
   let text = String(value ?? "");
-  if (/^\\s*[=+\\-@]/.test(text)) text = "'" + text;
+  if (/^\s*[=+\-@]/.test(text)) text = "'" + text;
   return '"' + text.replace(/"/g, '""') + '"';
 }
 
@@ -251,7 +251,7 @@ app.get("/api/admin/export", requireAdmin, (_request, response) => {
   }
   response.setHeader("Content-Type", "text/csv; charset=utf-8");
   response.setHeader("Content-Disposition", "attachment; filename=zephyr-feedback-export.csv");
-  return response.send("\\uFEFF" + lines.join("\\r\\n"));
+  return response.send("\uFEFF" + lines.join("\r\n"));
 });
 
 const clientDirectory = path.join(process.cwd(), "dist");
